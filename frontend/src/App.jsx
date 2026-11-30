@@ -27,6 +27,7 @@ export default function App() {
   const [language, setLanguage] = useState("ta-IN");
   const [mode, setMode] = useState("report");
   const [recording, setRecording] = useState(false);
+  const [speechMessage, setSpeechMessage] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("Road");
   const [duration, setDuration] = useState("");
@@ -45,6 +46,8 @@ const [selectedWorkerComplaint, setSelectedWorkerComplaint] = useState(null);
 const [workerStatus, setWorkerStatus] = useState("Assigned");
 const [workerUpdateMessage, setWorkerUpdateMessage] = useState("");
 const [workerConfirmed, setWorkerConfirmed] = useState(false);
+const [workerRecording, setWorkerRecording] = useState(false);
+const [workerSpeechMessage, setWorkerSpeechMessage] = useState("");
 
 // Admin dashboard
 const [adminData, setAdminData] = useState(null);
@@ -54,6 +57,7 @@ const [adminLoading, setAdminLoading] = useState(false);
 const [mapLocations, setMapLocations] = useState([]);
 const [mapLoading, setMapLoading] = useState(false);
   const recognitionRef = useRef(null);
+  const workerRecognitionRef = useRef(null);
 
   const isTamil = language === "ta-IN";
 
@@ -73,45 +77,127 @@ const [mapLoading, setMapLoading] = useState(false);
       window.SpeechRecognition || window.webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
-      setError("Speech recognition is not supported in this browser. Please use Chrome or Edge, or type your complaint.");
+      setSpeechMessage(
+        "Speech recognition is unavailable. Please use Chrome or Edge, or type your complaint."
+      );
       return;
     }
 
     setError("");
+    setSpeechMessage("");
+
     const recognition = new SpeechRecognition();
     recognition.lang = language;
     recognition.continuous = false;
     recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
 
-    recognition.onstart = () => setRecording(true);
+    let finalTranscript = "";
+    let finalConfidence = null;
+    let recognitionError = null;
+
+    recognition.onstart = () => {
+      setRecording(true);
+      setSpeechMessage("Listening... Please speak clearly.");
+    };
 
     recognition.onresult = (event) => {
-      let text = "";
+      let interimTranscript = "";
 
-      for (let i = 0; i < event.results.length; i++) {
-        text += event.results[i][0].transcript + " ";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        const alternative = result[0];
+
+        if (result.isFinal) {
+          finalTranscript += alternative.transcript + " ";
+
+          if (
+            typeof alternative.confidence === "number" &&
+            alternative.confidence > 0
+          ) {
+            finalConfidence = alternative.confidence;
+          }
+        } else {
+          interimTranscript += alternative.transcript;
+        }
       }
 
-      setDescription(text.trim());
+      if (finalTranscript.trim()) {
+        setDescription(finalTranscript.trim());
+      }
+
+      if (interimTranscript.trim() && !finalTranscript.trim()) {
+        setSpeechMessage(`Recognizing: ${interimTranscript}`);
+      }
     };
 
     recognition.onerror = (event) => {
-      setError(
-        event.error === "not-allowed"
-          ? "Microphone permission was denied. Allow microphone access in your browser."
-          : `Voice recognition error: ${event.error}. You can type your complaint instead.`
-      );
+      recognitionError = event.error;
       setRecording(false);
+
+      const messages = {
+        "not-allowed":
+          "Microphone permission denied. Allow microphone access in your browser.",
+        "service-not-allowed":
+          "Speech recognition service is blocked. Check your browser permissions.",
+        "no-speech":
+          "No speech detected. Please try again or type your complaint.",
+        "audio-capture":
+          "Microphone not detected. Check your microphone connection.",
+        network:
+          "Network error during speech recognition. Please retry or type your complaint.",
+        aborted: "Recording was interrupted. You can try again."
+      };
+
+      setSpeechMessage(
+        messages[event.error] ||
+          `Speech recognition failed: ${event.error}. Please type your complaint instead.`
+      );
     };
 
-    recognition.onend = () => setRecording(false);
+    recognition.onend = () => {
+      setRecording(false);
+
+      if (recognitionError) return;
+
+      if (!finalTranscript.trim()) {
+        setSpeechMessage(
+          "No clear speech was captured. Please try again or type your complaint."
+        );
+        return;
+      }
+
+      if (finalConfidence !== null && finalConfidence < 0.65) {
+        setSpeechMessage(
+          `Speech captured, but recognition confidence is low (${Math.round(
+            finalConfidence * 100
+          )}%). Please review and correct the transcript.`
+        );
+      } else {
+        setSpeechMessage(
+          "Speech captured successfully. Please review your transcript."
+        );
+      }
+    };
 
     recognitionRef.current = recognition;
-    recognition.start();
+
+    try {
+      recognition.start();
+    } catch (err) {
+      setRecording(false);
+      setSpeechMessage(
+        "Unable to start recording. Please retry or type your complaint."
+      );
+    }
   }
 
   function stopRecording() {
-    recognitionRef.current?.stop();
+    try {
+      recognitionRef.current?.stop();
+    } catch (err) {
+      // The recognition session may already have stopped.
+    }
     setRecording(false);
   }
 
@@ -214,6 +300,7 @@ async function loadWorkerComplaints() {
 function selectWorkerComplaint(item) {
   setSelectedWorkerComplaint(item);
   setWorkerUpdateMessage("");
+  setWorkerSpeechMessage("");
 
   // Choose the next sensible status.
   const nextStatus =
@@ -232,27 +319,99 @@ function startWorkerRecording() {
     window.SpeechRecognition || window.webkitSpeechRecognition;
 
   if (!SpeechRecognition) {
-    setError("Voice recognition is not supported. Please type the update.");
+    setWorkerSpeechMessage(
+      "Speech recognition is unavailable. Please use Chrome or Edge, or type the update."
+    );
     return;
   }
 
   setError("");
+  setWorkerSpeechMessage("");
 
   const recognition = new SpeechRecognition();
   recognition.lang = language;
   recognition.continuous = false;
-  recognition.interimResults = false;
+  recognition.interimResults = true;
+  recognition.maxAlternatives = 1;
+
+  let finalTranscript = "";
+  let recognitionError = null;
+
+  recognition.onstart = () => {
+    setWorkerRecording(true);
+    setWorkerSpeechMessage("Listening... Speak your work update.");
+  };
 
   recognition.onresult = (event) => {
-    const transcript = event.results[0][0].transcript;
-    setWorkerUpdateMessage(transcript);
+    let interimTranscript = "";
+
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const result = event.results[i];
+      const transcript = result[0].transcript;
+
+      if (result.isFinal) {
+        finalTranscript += transcript + " ";
+      } else {
+        interimTranscript += transcript;
+      }
+    }
+
+    if (finalTranscript.trim()) {
+      setWorkerUpdateMessage(finalTranscript.trim());
+    } else if (interimTranscript.trim()) {
+      setWorkerSpeechMessage(`Recognizing: ${interimTranscript}`);
+    }
   };
 
   recognition.onerror = (event) => {
-    setError(`Voice recognition error: ${event.error}`);
+    recognitionError = event.error;
+    setWorkerRecording(false);
+
+    const messages = {
+      "not-allowed": "Microphone permission denied. Allow microphone access in your browser.",
+      "service-not-allowed": "Speech recognition service is blocked by the browser.",
+      "no-speech": "No speech detected. Please try again or type the update.",
+      "audio-capture": "Microphone not detected. Check your microphone connection.",
+      network: "Network error during speech recognition. Please retry or type the update.",
+      aborted: "Recording was interrupted. You can try again."
+    };
+
+    setWorkerSpeechMessage(
+      messages[event.error] || `Voice recognition failed: ${event.error}. Please type the update.`
+    );
   };
 
-  recognition.start();
+  recognition.onend = () => {
+    setWorkerRecording(false);
+
+    if (recognitionError) return;
+
+    setWorkerSpeechMessage(
+      finalTranscript.trim()
+        ? "Speech captured. Review and correct the update before submitting."
+        : "No clear speech was captured. Please try again or type the update."
+    );
+  };
+
+  workerRecognitionRef.current = recognition;
+
+  try {
+    recognition.start();
+  } catch (err) {
+    setWorkerRecording(false);
+    setWorkerSpeechMessage(
+      "Unable to start recording. Please retry or type the update."
+    );
+  }
+}
+
+function stopWorkerRecording() {
+  try {
+    workerRecognitionRef.current?.stop();
+  } catch (err) {
+    // The recognition session may already have stopped.
+  }
+  setWorkerRecording(false);
 }
 
 async function submitWorkerUpdate() {
@@ -591,6 +750,11 @@ async function geocodeComplaints(complaints) {
                       rows={4}
                     />
                     <span className="field-hint">Review and correct the transcript before continuing.</span>
+                    {speechMessage && (
+                      <span className="field-hint" role="status">
+                        {speechMessage}
+                      </span>
+                    )}
                   </div>
 
                   <div className="form-grid">
@@ -813,14 +977,20 @@ async function geocodeComplaints(complaints) {
             }}
             placeholder="Speak or type what action was taken..."
           />
+          {workerSpeechMessage && (
+            <span className="field-hint" role="status">
+              {workerSpeechMessage}
+            </span>
+          )}
         </div>
 
         <div className="worker-actions">
           <button
             className="listen-button"
-            onClick={startWorkerRecording}
+            onClick={workerRecording ? stopWorkerRecording : startWorkerRecording}
           >
-            <Mic size={17} /> Speak update
+            {workerRecording ? <MicOff size={17} /> : <Mic size={17} />}
+            {workerRecording ? "Stop recording" : "Speak update"}
           </button>
 
           <button
@@ -868,7 +1038,9 @@ async function geocodeComplaints(complaints) {
         <button
           className="listen-button"
           onClick={() => {
+            stopWorkerRecording();
             setSelectedWorkerComplaint(null);
+            setWorkerSpeechMessage("");
             setError("");
           }}
         >
